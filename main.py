@@ -5,7 +5,7 @@ from pyspark.sql.types import StructType, StructField, StringType, LongType, Dou
 
 spark = SparkSession.builder \
     .appName("YouTubeAnalysis") \
-    .config("spark.jars.packages", "org.apache.spark:spark-sql-kafka-0-10_2.13:4.0.0") \
+    .config("spark.jars.packages", "org.apache.spark:spark-sql-kafka-0-10_2.13:4.0.1") \
     .getOrCreate()
 
 spark.sparkContext.setLogLevel("WARN")

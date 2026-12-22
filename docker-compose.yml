@@ -1,4 +1,3 @@
-version: '3'
 services:
   kafka:
     image: lensesio/fast-data-dev:3.6.1
