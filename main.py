@@ -1,4 +1,6 @@
-import time
+import os
+from uuid import uuid4
+
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import col, to_json, struct, from_json, coalesce, round, when, lit
 from pyspark.sql.types import StructType, StructField, StringType, LongType, DoubleType
@@ -10,7 +12,8 @@ spark = SparkSession.builder \
 
 spark.sparkContext.setLogLevel("WARN")
 
-kafka_bootstrap_servers = 'localhost:9092'
+kafka_bootstrap_servers = os.getenv('KAFKA_BOOTSTRAP_SERVERS', 'localhost:9092')
+run_id = uuid4().hex
 
 TOPIC_FEATURES = 'youtube-features'
 TOPIC_BASE_METRICS = 'youtube-base-metrics'
@@ -18,11 +21,10 @@ TOPIC_PERSON_METRICS = 'youtube-person-metrics'
 
 # Загрузка данных
 try:
-    df = spark.read.csv("./RU_youtube_trending_data.csv", header=True, inferSchema=False)
+    df = spark.read.csv("./RU_youtube_trending_data.csv", header=True, multiLine=True, escape='"')
 except Exception as e:
-    print("Ошибка загрузки CSV файла")
     spark.stop()
-    exit()
+    raise SystemExit(f"Ошибка загрузки CSV файла: {e}")
 
 df.createOrReplaceTempView("raw_data")
 
@@ -41,7 +43,7 @@ FROM dedup_data
 WHERE description IS NOT NULL OR title IS NOT NULL
 """)
 
-data_with_features_df = spark.sql("""
+spark.sql("""
 CREATE OR REPLACE TEMP VIEW data_with_features AS
 SELECT 
     video_id,
@@ -93,7 +95,7 @@ WHERE views_long IS NOT NULL
 """)
 
 # Отправка в топик features
-data_with_features_df = spark.table("data_with_features")
+data_with_features_df = spark.table("data_with_features").cache()
 data_with_features_df.select(
     to_json(struct([col(c) for c in data_with_features_df.columns])).alias("value")
 ).write \
@@ -103,7 +105,7 @@ data_with_features_df.select(
     .save()
 
 # Базовая агрегация
-base_monthly_content_df = spark.sql("""
+spark.sql("""
 CREATE OR REPLACE TEMP VIEW base_monthly_content AS
 SELECT 
     ym,
@@ -118,6 +120,7 @@ GROUP BY ym, content_category
 
 base_monthly_content_df = spark.table("base_monthly_content")
 base_monthly_content_df.select(
+    lit(run_id).alias("key"),
     to_json(struct([col(c) for c in base_monthly_content_df.columns])).alias("value")
 ).write \
     .format("kafka") \
@@ -126,7 +129,7 @@ base_monthly_content_df.select(
     .save()
 
 # Агрегация по бинарным признакам
-content_with_binary_features_df = spark.sql("""
+spark.sql("""
 CREATE OR REPLACE TEMP VIEW content_with_binary_features AS
 SELECT 
     ym,
@@ -142,6 +145,7 @@ GROUP BY ym, content_category
 
 content_with_binary_features_df = spark.table("content_with_binary_features")
 content_with_binary_features_df.select(
+    lit(run_id).alias("key"),
     to_json(struct([col(c) for c in content_with_binary_features_df.columns])).alias("value")
 ).write \
     .format("kafka") \
@@ -149,7 +153,7 @@ content_with_binary_features_df.select(
     .option("topic", TOPIC_PERSON_METRICS) \
     .save()
 
-time.sleep(5)
+data_with_features_df.unpersist()
 
 # Чтение из Kafka и финальный расчет
 schema_base = StructType([
@@ -175,7 +179,8 @@ raw_base_df = spark.read \
     .option("kafka.bootstrap.servers", kafka_bootstrap_servers) \
     .option("subscribe", TOPIC_BASE_METRICS) \
     .option("startingOffsets", "earliest") \
-    .load()
+    .load() \
+    .where(col("key").cast("string") == run_id)
 
 base_df = raw_base_df \
     .select(col("value").cast("string").alias("json_string")) \
@@ -187,7 +192,8 @@ raw_person_df = spark.read \
     .option("kafka.bootstrap.servers", kafka_bootstrap_servers) \
     .option("subscribe", TOPIC_PERSON_METRICS) \
     .option("startingOffsets", "earliest") \
-    .load()
+    .load() \
+    .where(col("key").cast("string") == run_id)
 
 person_df = raw_person_df \
     .select(col("value").cast("string").alias("json_string")) \
