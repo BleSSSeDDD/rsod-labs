@@ -10,4 +10,6 @@ docker compose up -d
 poetry run python main.py
 ```
 
+`poetry run python load_test.py` · 100 000 строк за 22,19 с со стартом Spark, локальная Kafka.
+
 Дождитесь готовности Kafka на `localhost:9092` или задайте адрес через `KAFKA_BOOTSTRAP_SERVERS`. Скрипт выводит первые пять строк текущего запуска.
